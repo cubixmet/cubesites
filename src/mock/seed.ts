@@ -365,9 +365,13 @@ export function generateDemoDB(): DemoDB {
   const le = new Date(ls);
   le.setDate(ls.getDate() + 29);
   const invLines = [
-    { label: "Active sites", detail: "5 active · 3 free · 2 × ₹109", amountPaise: 21800 },
-    { label: "Staff accounts", detail: "2 enabled · 1 free · 1 × ₹29", amountPaise: 2900 },
-    { label: "Storage", detail: "262.4 MB avg · 250 MB free · 1 × ₹5", amountPaise: 500 },
+    { label: "Extra sites", detail: "5 active · 2 free · 3 × ₹149", amountPaise: 44700 },
+    {
+      label: "Extra users",
+      detail: "3 users (owner included) · 1 free · 2 × ₹29",
+      amountPaise: 5800,
+    },
+    { label: "Extra storage", detail: "262.4 MB avg · 100 MB free · 1 × ₹19", amountPaise: 1900 },
   ];
   const sub = invLines.reduce((a, b) => a + b.amountPaise, 0);
   const tax = Math.round(sub * 0.18);
@@ -511,8 +515,8 @@ export function generateDemoDB(): DemoDB {
       },
       {
         id: uid("n"),
-        title: "Storage nearing free limit",
-        body: "Your average storage is above 250 MB this month.",
+        title: "Storage above free limit",
+        body: "Your average storage is above the 100 MB free limit this month.",
         at: daysAgo(2).toISOString(),
         read: false,
       },

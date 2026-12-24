@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Logo } from "@/components/app/AppShell";
+import { PwaInstallButton } from "@/components/app/PwaInstall";
 import { authService, type AuthConfig } from "@/services/auth";
 import { ApiError, apiEnabled } from "@/lib/api";
 
@@ -62,7 +63,8 @@ function Login() {
   const googleBtnRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (authService.currentUser()) nav({ to: "/dashboard", replace: true });
+    if (authService.currentUser() || authService.hasSavedSession())
+      nav({ to: "/dashboard", replace: true });
   }, [nav]);
 
   useEffect(() => {
@@ -336,6 +338,7 @@ function Login() {
       </div>
       <div className="flex items-center justify-center px-5 py-10">
         <div className="w-full max-w-sm">
+          <PwaInstallButton className="mb-4" />
           <Logo className="mb-8 h-10 max-w-[14rem] md:hidden" />
 
           {mode === "signin" && (

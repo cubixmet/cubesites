@@ -26,7 +26,8 @@ import { useDb, useCurrentUser } from "@/hooks/use-data";
 import { defaultPermissions, staffQueries, staffService, type StaffInput } from "@/services/staff";
 import { siteQueries } from "@/services/sites";
 import { applyPermissionToggle, can } from "@/services/core";
-import { PRICING } from "@/lib/billing";
+import { priceText } from "@/lib/billing";
+import { pricingOf } from "@/services/account";
 import { formatDateTime, PERMISSION_LABEL, ROLE_LABEL } from "@/lib/format";
 import { pageHead } from "@/lib/seo";
 import { PERMISSION_KEYS, type PermissionKey, type User } from "@/types";
@@ -52,8 +53,12 @@ function Staff() {
         title="Staff"
         subtitle={
           <>
-            {enabled} enabled · owner is free · first {PRICING.freeStaff} staff free, then ₹29/month
-            each
+            {enabled} enabled ·{" "}
+            {pricingOf(db).ownerCountsAsUser
+              ? `the owner is your ${pricingOf(db).freeStaff} free user · ${priceText(pricingOf(db), db.settings.taxRatePct).extraUser}`
+              : `owner is free · first ${pricingOf(db).freeStaff} staff free, then ${priceText(pricingOf(db), db.settings.taxRatePct).extraUser}`}
+            {" · "}
+            {priceText(pricingOf(db), db.settings.taxRatePct).gst}
           </>
         }
         actions={

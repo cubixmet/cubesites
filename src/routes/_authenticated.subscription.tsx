@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
-import { CreditCard, Loader2 } from "lucide-react";
+import { CreditCard, Loader2, Wallet } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,7 +22,8 @@ import {
 } from "@/components/ui/dialog";
 import { EmptyState, PageHeader, Panel, PanelTitle, StatCard } from "@/components/app/common";
 import { useDb, useCurrentUser } from "@/hooks/use-data";
-import { billingQueries, billingService } from "@/services/account";
+import { billingQueries, billingService, pricingOf } from "@/services/account";
+import { daysLeftText, priceText, rechargeError } from "@/lib/billing";
 import { can } from "@/services/core";
 import { formatDate, formatDateTime, formatINR } from "@/lib/format";
 import { toPaise } from "@/lib/money";
@@ -51,8 +52,13 @@ function Subscription() {
   const [payFor, setPayFor] = useState<Invoice | null>(null);
   const [onlineOpen, setOnlineOpen] = useState(false);
   const [issuing, setIssuing] = useState(false);
+  const [rechargeOpen, setRechargeOpen] = useState(false);
   if (!can(user, "manageStaffSites")) return <EmptyState title="Only the owner can view billing" />;
   const c = billingQueries.current(db);
+  const p = pricingOf(db);
+  const text = priceText(p, c.taxRatePct);
+  const gate = billingQueries.walletGate(db);
+  const forecast = billingQueries.walletForecast(db);
   const maxB = Math.max(1, ...c.snapshots.map((s) => s.bytes));
 
   return (
@@ -67,52 +73,102 @@ function Subscription() {
       />
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <StatCard
-          label="Wallet balance"
-          value={formatINR(db.wallet?.balancePaise ?? 0)}
-          hint="Prepaid wallet balance"
+          label={gate.walletBilling ? "Left in wallet" : "Wallet balance"}
+          value={formatINR(
+            gate.walletBilling ? forecast.remainingPaise : (db.wallet?.balancePaise ?? 0),
+          )}
+          hint={
+            !gate.walletBilling
+              ? "Prepaid wallet balance"
+              : [
+                  gate.blocked
+                    ? `Short by ${formatINR(gate.shortfallPaise)}`
+                    : forecast.daysLeft !== null
+                      ? `Lasts ${daysLeftText(forecast.daysLeft)}`
+                      : "No daily charges now",
+                  gate.owedPaise > 0
+                    ? `${formatINR(gate.balancePaise)} balance − ${formatINR(gate.owedPaise)} used`
+                    : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+          }
         />
         <StatCard
           label="Active sites"
           value={String(c.activeSites)}
-          hint={`${c.freeSites} free · ₹109 each after`}
+          hint={`${p.freeSites} free · ${formatINR(p.sitePerMonth)} each after`}
         />
         <StatCard
-          label="Enabled staff"
-          value={String(c.enabledStaff)}
-          hint="Owner excluded · 1 free · ₹29 each after"
+          label={p.ownerCountsAsUser ? "Users (owner included)" : "Enabled staff"}
+          value={String(c.users)}
+          hint={
+            p.ownerCountsAsUser
+              ? `${p.freeStaff} free (the owner) · ${formatINR(p.staffPerMonth)} each after`
+              : `Owner excluded · ${p.freeStaff} free · ${formatINR(p.staffPerMonth)} each after`
+          }
         />
         <StatCard
           label="Avg storage"
           value={`${c.avgMB.toFixed(1)} MB`}
-          hint={`250 MB free · ${c.storage.blocks} block(s) × ₹5`}
+          hint={`${p.freeStorageMB} MB free · ${c.storage.blocks} GB × ${formatINR(p.storageBlockPrice)}`}
         />
         <StatCard
           label="Estimated total"
           value={formatINR(c.total)}
-          hint={`incl. ${db.settings.taxLabel} ${db.settings.taxRatePct}%`}
+          hint={`${formatINR(c.subtotal)} + ${c.taxLabel} ${c.taxRatePct}% ${formatINR(c.tax)}`}
         />
       </div>
+
+      <Panel className="mt-5">
+        <PanelTitle
+          action={
+            p.walletBilling ? (
+              <Button size="sm" onClick={() => setRechargeOpen(true)}>
+                <Wallet /> Recharge wallet
+              </Button>
+            ) : undefined
+          }
+        >
+          Your plan
+        </PanelTitle>
+        <p className="text-sm font-semibold">{text.freeTier}</p>
+        <ul className="mt-2 grid gap-1 text-sm text-muted-foreground sm:grid-cols-3">
+          <li>{text.extraSite}</li>
+          <li>{text.extraUser}</li>
+          <li>{text.extraGb}</li>
+        </ul>
+        <p className="mt-2 text-xs text-muted-foreground">
+          {text.gst}. Every feature is included. Sites and users are charged by active days (monthly
+          price ÷ {p.daysPerMonth} × days active) and debited from your wallet each month.
+          {p.walletBilling && p.minRechargePaise > 0
+            ? ` Minimum recharge ${formatINR(p.minRechargePaise)}.`
+            : ""}
+        </p>
+      </Panel>
 
       <div className="mt-5 grid gap-5 lg:grid-cols-2">
         <Panel>
           <PanelTitle
             action={
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={issuing}
-                onClick={async () => {
-                  setIssuing(true);
-                  await billingService.issueCurrentInvoice();
-                  setIssuing(false);
-                  toast.success("Invoice for current period is ready");
-                }}
-              >
-                {issuing && <Loader2 className="animate-spin" />}Issue invoice
-              </Button>
+              p.walletBilling ? undefined : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={issuing}
+                  onClick={async () => {
+                    setIssuing(true);
+                    await billingService.issueCurrentInvoice();
+                    setIssuing(false);
+                    toast.success("Invoice for current period is ready");
+                  }}
+                >
+                  {issuing && <Loader2 className="animate-spin" />}Issue invoice
+                </Button>
+              )
             }
           >
-            Current period — itemised
+            {p.walletBilling ? "This cycle so far — itemised" : "Current period — itemised"}
           </PanelTitle>
           <table className="w-full text-sm">
             <tbody className="divide-y">
@@ -126,13 +182,13 @@ function Subscription() {
                 </tr>
               ))}
               <tr>
-                <td className="py-2">Subtotal</td>
+                <td className="py-2">Subtotal (prices exclude GST)</td>
                 <td className="py-2 text-right tabular">{formatINR(c.subtotal)}</td>
               </tr>
-              {db.settings.showTaxBreakup && (
+              {(p.walletBilling || db.settings.showTaxBreakup) && (
                 <tr>
                   <td className="py-2">
-                    {db.settings.taxLabel} ({db.settings.taxRatePct}%)
+                    {c.taxLabel} ({c.taxRatePct}%)
                   </td>
                   <td className="py-2 text-right tabular">{formatINR(c.tax)}</td>
                 </tr>
@@ -144,8 +200,10 @@ function Subscription() {
             </tbody>
           </table>
           <p className="mt-2 text-xs text-muted-foreground">
-            Completed or inactive sites are not billed. Reactivation is prorated at ₹109 ÷ 30 ×
-            remaining days ({c.period.remainingDays} left).
+            Sites and users are billed for the days they are active — a site marked inactive or
+            completed is billed up to that day. Reactivation is prorated at{" "}
+            {formatINR(p.sitePerMonth)} ÷ {p.daysPerMonth} × remaining days (
+            {c.period.remainingDays} left).
           </p>
         </Panel>
         <Panel>
@@ -163,7 +221,7 @@ function Subscription() {
                   <div
                     key={s.date}
                     title={`${formatDate(s.date)}: ${(s.bytes / 1048576).toFixed(1)} MB`}
-                    className={`flex-1 rounded-t ${s.bytes / 1048576 > 250 ? "bg-warning" : "bg-primary"}`}
+                    className={`flex-1 rounded-t ${s.bytes / 1048576 > p.freeStorageMB ? "bg-warning" : "bg-primary"}`}
                     style={{ height: `${(s.bytes / maxB) * 100}%` }}
                   />
                 ))}
@@ -173,9 +231,11 @@ function Subscription() {
                 <dd className="text-right">{c.snapshots.length}</dd>
                 <dt className="text-muted-foreground">Arithmetic average</dt>
                 <dd className="text-right">{c.avgMB.toFixed(2)} MB</dd>
-                <dt className="text-muted-foreground">Above free 250 MB</dt>
+                <dt className="text-muted-foreground">Above free {p.freeStorageMB} MB</dt>
                 <dd className="text-right">{c.storage.overMB.toFixed(2)} MB</dd>
-                <dt className="text-muted-foreground">Billable blocks (started 250 MB)</dt>
+                <dt className="text-muted-foreground">
+                  Billable {p.storageBlockMB === 1024 ? "GB (each started GB)" : "blocks"}
+                </dt>
                 <dd className="text-right">{c.storage.blocks}</dd>
                 <dt className="font-semibold">Storage charge</dt>
                 <dd className="text-right font-semibold">{formatINR(c.storage.amount)}</dd>
@@ -196,13 +256,21 @@ function Subscription() {
                   {formatDate(inv.periodStart)} – {formatDate(inv.periodEnd)}
                 </p>
               </div>
+              <span className="text-right text-xs text-muted-foreground tabular">
+                {formatINR(inv.subtotalPaise)} + {inv.taxLabel ?? c.taxLabel}{" "}
+                {formatINR(inv.taxPaise)}
+              </span>
               <span className="text-sm font-semibold tabular">{formatINR(inv.totalPaise)}</span>
               <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-semibold">
                 {STATUS[inv.status]}
               </span>
               {inv.status === "due" && (
                 <>
-                  <Button size="sm" onClick={() => setOnlineOpen(true)}>
+                  <Button
+                    size="sm"
+                    // Wallet plans: a recharge settles due invoices automatically.
+                    onClick={() => (p.walletBilling ? setRechargeOpen(true) : setOnlineOpen(true))}
+                  >
                     <CreditCard /> Pay online
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => setPayFor(inv)}>
@@ -219,7 +287,7 @@ function Subscription() {
         <PanelTitle>Wallet activity</PanelTitle>
         {(db.wallet?.transactions?.length ?? 0) === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No wallet credits yet. Ask support if you need a top-up before Razorpay goes live.
+            No wallet activity yet. Use “Recharge wallet” above to top up.
           </p>
         ) : (
           <ul className="divide-y text-sm">
@@ -228,6 +296,12 @@ function Subscription() {
                 <span>
                   {formatDateTime(t.at)} · {t.kind} · {t.funding}
                   {t.note ? ` · ${t.note}` : t.reference ? ` · ${t.reference}` : ""}
+                  {t.kind === "debit" && (t.basePaise ?? 0) > 0 && (
+                    <span className="block text-xs text-muted-foreground">
+                      {formatINR(t.basePaise ?? 0)} + {t.taxLabel ?? c.taxLabel}{" "}
+                      {formatINR(t.taxPaise ?? 0)} = {formatINR(-t.amountPaise)}
+                    </span>
+                  )}
                 </span>
                 <span
                   className={`font-semibold tabular ${t.amountPaise < 0 ? "text-destructive" : ""}`}
@@ -275,7 +349,108 @@ function Subscription() {
         </DialogContent>
       </Dialog>
       <ManualPaymentDialog invoice={payFor} onClose={() => setPayFor(null)} />
+      <RechargeDialog open={rechargeOpen} onOpenChange={setRechargeOpen} />
     </>
+  );
+}
+
+export function RechargeDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+}) {
+  const db = useDb();
+  const p = pricingOf(db);
+  const [amt, setAmt] = useState("");
+  const [err, setErr] = useState("");
+  const [checked, setChecked] = useState(false);
+  const [paying, setPaying] = useState(false);
+  const check = async () => {
+    const paise = toPaise(amt) ?? 0;
+    const e = rechargeError(paise, p);
+    setErr(e ?? "");
+    if (e) return;
+    if (!db.onlineRecharge) {
+      setChecked(true);
+      return;
+    }
+    setPaying(true);
+    // Close first: an open dialog would block taps inside Razorpay's window.
+    onOpenChange(false);
+    try {
+      const r = await billingService.rechargeOnline(paise);
+      if (r === "paid") toast.success(`${formatINR(paise)} added to your wallet`);
+      else if (r === "pending")
+        toast.info("Payment received. Your wallet will update once Razorpay confirms it.");
+      else toast("Recharge cancelled. No money was added.");
+      if (r !== "cancelled") setAmt("");
+    } catch (x) {
+      toast.error(x instanceof Error ? x.message : "Couldn't start the payment.");
+    } finally {
+      setPaying(false);
+    }
+  };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        onOpenChange(o);
+        if (!o) {
+          setAmt("");
+          setErr("");
+          setChecked(false);
+        }
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Recharge wallet</DialogTitle>
+          <DialogDescription>
+            Minimum recharge {formatINR(p.minRechargePaise)}. Charges plus GST are debited from the
+            wallet each month.
+            {db.onlineRecharge ? " Pay by UPI, card or net banking through Razorpay." : ""}
+          </DialogDescription>
+        </DialogHeader>
+        <div>
+          <Label htmlFor="rc-amt">Amount (₹)</Label>
+          <Input
+            id="rc-amt"
+            inputMode="decimal"
+            className="mt-1.5 h-11"
+            placeholder={(p.minRechargePaise / 100).toFixed(0)}
+            value={amt}
+            onChange={(e) => {
+              setAmt(e.target.value);
+              setErr("");
+              setChecked(false);
+            }}
+          />
+          {err && (
+            <p className="mt-2 text-sm font-medium text-destructive" role="alert">
+              {err}
+            </p>
+          )}
+          {checked && (
+            <p className="mt-2 rounded-lg bg-surface p-3 text-sm">
+              Online payments are not live yet. Pay {formatINR(toPaise(amt) ?? 0)} by UPI or bank
+              transfer and send the payment reference to <b>hello@cubixmet.com</b> or call{" "}
+              <b>8921592742</b> — we credit your wallet right after.
+            </p>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
+            Close
+          </Button>
+          <Button onClick={check} disabled={paying}>
+            {paying && <Loader2 className="animate-spin" />}
+            {db.onlineRecharge ? "Pay online" : "Continue"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

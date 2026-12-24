@@ -1,3 +1,4 @@
+import type { PricingRules, WalletGate } from "@/lib/billing";
 // Core domain types for CuboSites. Money is always integer paise.
 
 export type ID = string;
@@ -150,6 +151,9 @@ export interface Invoice {
   lines: InvoiceLine[];
   subtotalPaise: number;
   taxPaise: number;
+  /** GST label/rate frozen on the invoice (from the tax rule in force when it was issued). */
+  taxLabel?: string;
+  taxRatePct?: number;
   totalPaise: number;
   status: InvoiceStatus;
   issuedAt: ISODateTime;
@@ -176,6 +180,10 @@ export interface WalletTransaction {
   reference: string;
   balanceAfterPaise: number;
   countsAsIncome: boolean;
+  /** Charges only: base + GST = |amountPaise|. */
+  basePaise?: number;
+  taxPaise?: number;
+  taxLabel?: string;
   at: ISODateTime;
 }
 
@@ -249,6 +257,20 @@ export interface Preferences {
   lastSiteId?: ID;
 }
 
+export interface BillingCurrent {
+  period: { start: ISODate; end: ISODate; remainingDays: number };
+  activeSites: number;
+  enabledStaff: number;
+  totalUsers: number;
+  avgMB: number;
+  lines: InvoiceLine[];
+  subtotalPaise: number;
+  taxPaise: number;
+  taxLabel: string;
+  taxRatePct: number;
+  totalPaise: number;
+}
+
 export interface DemoDB {
   version: number;
   account: Account;
@@ -262,6 +284,14 @@ export interface DemoDB {
   invoices: Invoice[];
   billingPayments: BillingPayment[];
   wallet: WalletState;
+  /** Pricing version this workspace is billed on (from the API; defaults to current in demo mode). */
+  pricing?: PricingRules;
+  /** Low-balance / read-only state from the API. */
+  walletStatus?: WalletGate;
+  /** True when the server has Razorpay switched on. */
+  onlineRecharge?: boolean;
+  /** Server-computed running bill for this cycle (active-day proration + GST). */
+  billingCurrent?: BillingCurrent;
   notes: Note[];
   reminders: Reminder[];
   notifications: AppNotification[];

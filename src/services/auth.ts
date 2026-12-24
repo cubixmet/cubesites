@@ -2,7 +2,7 @@
 import type { Session, User } from "@/types";
 import { store, delay } from "@/mock/store";
 import { uid } from "@/mock/seed";
-import { apiEnabled, apiFetch, getTokens, setTokens, tryRefresh } from "@/lib/api";
+import { ApiError, apiEnabled, apiFetch, getTokens, setTokens, tryRefresh } from "@/lib/api";
 import { hydrateFromApi } from "./sync";
 
 const KEY = "cubosites.session";
@@ -252,32 +252,45 @@ export const authService = {
     if (apiEnabled) store.reset();
   },
   demoAccounts: () => [] as { email: string; role: User["role"]; name: string }[],
-  async restoreSession(): Promise<boolean> {
-    if (!apiEnabled) return Boolean(read());
+  /** A saved login exists on this device; `restoreSession` decides whether it is still valid. */
+  hasSavedSession: () => (apiEnabled ? Boolean(read() && getTokens()?.refresh) : false),
+  /**
+   * Checks the saved login when the app opens. Signs out only when the server refuses it;
+   * "offline" keeps the login so the person can carry on once the connection is back.
+   */
+  async restoreSession(): Promise<"ok" | "signed_out" | "offline"> {
+    if (!apiEnabled) return read() ? "ok" : "signed_out";
     const s = read();
-    const tokens = getTokens();
-    if (!s || !tokens?.refresh) {
+    if (!s || !getTokens()?.refresh) {
       write(null, null);
-      return false;
+      return "signed_out";
     }
     // Soft-refresh so returning users keep a long-lived session.
-    await tryRefresh();
+    const refreshed = await tryRefresh();
+    if (refreshed === "unreachable") return "offline";
+    if (refreshed === "rejected") {
+      authService.logout();
+      return "signed_out";
+    }
     try {
       const me = await apiFetch<{
         user: Record<string, unknown>;
         workspace: Record<string, unknown> | null;
       }>("/api/auth/me/");
-      if (!me.workspace || me.user.is_platform_admin) {
-        authService.logout();
-        return false;
-      }
       const user = mapApiUser(me.user);
+      if (!me.workspace || me.user.is_platform_admin || !user.active) {
+        authService.logout();
+        return "signed_out";
+      }
       write(s, user);
-      await hydrateFromApi(user, me.workspace);
-      return true;
-    } catch {
-      authService.logout();
-      return false;
+      await hydrateFromApi(user, me.workspace, { strict: true });
+      return "ok";
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+        authService.logout();
+        return "signed_out";
+      }
+      return "offline";
     }
   },
 };

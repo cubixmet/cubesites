@@ -190,12 +190,14 @@ export function SiteStatusDialog({
             </p>
             {quote.free ? (
               <p className="font-semibold text-income">
-                No charge — within your 3 free active sites.
+                No charge — within your {quote.pricing.freeSites} free active sites.
               </p>
             ) : (
               <p>
-                Prorated charge: ₹109 ÷ 30 × {quote.remainingDays} days ={" "}
-                <b>{formatINR(quote.amount)}</b> (+ tax)
+                Prorated charge: {formatINR(quote.pricing.sitePerMonth)} ÷{" "}
+                {quote.pricing.daysPerMonth} × {quote.remainingDays} days ={" "}
+                <b>{formatINR(quote.amount)}</b> + {db.settings.taxLabel} {formatINR(quote.tax)} ={" "}
+                <b>{formatINR(quote.total)}</b>
               </p>
             )}
           </div>

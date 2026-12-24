@@ -60,8 +60,117 @@ export function isStandalonePwa(): boolean {
   );
 }
 
-export function canInstallPrompt(): boolean {
-  return typeof window !== "undefined" && "BeforeInstallPromptEvent" in window === false
-    ? true
-    : true;
+/* ------------------------------------------------------------------ */
+/* Install state — one tiny store shared by the header button + popup. */
+/* ------------------------------------------------------------------ */
+
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+};
+
+export type InstallState = {
+  /** Show install UI at all (not installed, and this browser can install). */
+  visible: boolean;
+  /** "prompt" = native one-tap install; "ios" = manual Share → Add to Home Screen. */
+  mode: "prompt" | "ios" | "none";
+  installed: boolean;
+};
+
+const INSTALLED_KEY = "cubosites.pwa.installed";
+const SERVER_STATE: InstallState = { visible: false, mode: "none", installed: false };
+
+let deferred: BeforeInstallPromptEvent | null = null;
+const listeners = new Set<() => void>();
+let state: InstallState = SERVER_STATE;
+
+const isIos = () => {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent;
+  return (
+    /iPhone|iPad|iPod/.test(ua) ||
+    // iPadOS reports as a Mac but has touch
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+};
+
+function compute(): InstallState {
+  if (typeof window === "undefined") return SERVER_STATE;
+  const standalone = isStandalonePwa();
+  let flagged = false;
+  try {
+    flagged = localStorage.getItem(INSTALLED_KEY) === "1";
+  } catch {
+    /* private mode */
+  }
+  const installed = standalone || flagged;
+  const mode: InstallState["mode"] = deferred ? "prompt" : isIos() && !standalone ? "ios" : "none";
+  return { installed, mode, visible: !installed && mode !== "none" };
 }
+
+function refresh() {
+  const next = compute();
+  if (
+    next.visible !== state.visible ||
+    next.mode !== state.mode ||
+    next.installed !== state.installed
+  ) {
+    state = next;
+    listeners.forEach((l) => l());
+  }
+}
+
+if (typeof window !== "undefined") {
+  state = compute();
+  // Registered at import time so an early `beforeinstallprompt` is never missed.
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault(); // we show our own button / popup
+    deferred = e as BeforeInstallPromptEvent;
+    // The browser only fires this when the app is NOT installed → clear any stale flag.
+    try {
+      localStorage.removeItem(INSTALLED_KEY);
+    } catch {
+      /* ignore */
+    }
+    refresh();
+  });
+  window.addEventListener("appinstalled", () => {
+    deferred = null;
+    try {
+      localStorage.setItem(INSTALLED_KEY, "1");
+    } catch {
+      /* ignore */
+    }
+    refresh();
+  });
+  window.matchMedia("(display-mode: standalone)").addEventListener?.("change", refresh);
+}
+
+export const installStore = {
+  subscribe(l: () => void) {
+    listeners.add(l);
+    return () => listeners.delete(l);
+  },
+  getSnapshot: () => state,
+  getServerSnapshot: () => SERVER_STATE,
+};
+
+/** Shows the browser's native install dialog. Returns true if the user accepted. */
+export async function promptInstall(): Promise<boolean> {
+  if (!deferred) return false;
+  const evt = deferred;
+  deferred = null; // the event can only be used once
+  await evt.prompt();
+  const { outcome } = await evt.userChoice;
+  if (outcome === "accepted") {
+    try {
+      localStorage.setItem(INSTALLED_KEY, "1");
+    } catch {
+      /* ignore */
+    }
+  }
+  refresh();
+  return outcome === "accepted";
+}
+
+export const OPEN_INSTALL_POPUP_EVENT = "cubosites:open-install-popup";

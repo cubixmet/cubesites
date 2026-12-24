@@ -33,7 +33,9 @@ export const Route = createFileRoute("/")({
 function Index() {
   const nav = useNavigate();
   useEffect(() => {
-    nav({ to: authService.currentUser() ? "/dashboard" : "/login", replace: true });
+    // After a reload the user isn't loaded yet; a saved login is checked by the dashboard layout.
+    const signedIn = authService.currentUser() || authService.hasSavedSession();
+    nav({ to: signedIn ? "/dashboard" : "/login", replace: true });
   }, [nav]);
   return (
     <div className="grid min-h-screen place-items-center">

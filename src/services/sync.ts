@@ -14,7 +14,8 @@ import type {
   Site,
   User,
 } from "@/types";
-import { apiFetch } from "@/lib/api";
+import { ApiError, apiFetch, setWalletLowHandler } from "@/lib/api";
+import { PRICING_V2, type PricingRules, type WalletGate } from "@/lib/billing";
 import { store } from "@/mock/store";
 
 type AnyRec = Record<string, unknown>;
@@ -166,11 +167,50 @@ function mapInvoice(i: AnyRec): Invoice {
     })),
     subtotalPaise: num(i.subtotalPaise ?? i.subtotal_paise),
     taxPaise: num(i.taxPaise ?? i.tax_paise),
+    taxLabel: str(i.taxLabel) || undefined,
+    taxRatePct: i.taxRatePct == null ? undefined : num(i.taxRatePct),
     totalPaise: num(i.totalPaise ?? i.total_paise),
     status: (i.status as Invoice["status"]) || "due",
     issuedAt: str(i.issuedAt || i.issued_at),
   };
 }
+
+export function mapPricing(p: AnyRec): PricingRules {
+  return {
+    versionId: str(p.versionId) || undefined,
+    label: str(p.label) || undefined,
+    sitePerMonth: num(p.sitePerMonth, PRICING_V2.sitePerMonth),
+    freeSites: num(p.freeSites, PRICING_V2.freeSites),
+    staffPerMonth: num(p.staffPerMonth, PRICING_V2.staffPerMonth),
+    freeStaff: num(p.freeStaff, PRICING_V2.freeStaff),
+    ownerCountsAsUser: Boolean(p.ownerCountsAsUser),
+    freeStorageMB: num(p.freeStorageMB, PRICING_V2.freeStorageMB),
+    storageBlockMB: num(p.storageBlockMB, PRICING_V2.storageBlockMB),
+    storageBlockPrice: num(p.storageBlockPrice, PRICING_V2.storageBlockPrice),
+    daysPerMonth: num(p.daysPerMonth, 30),
+    walletBilling: Boolean(p.walletBilling),
+    minRechargePaise: num(p.minRechargePaise),
+  };
+}
+
+export function mapWalletGate(w: AnyRec): WalletGate {
+  return {
+    walletBilling: Boolean(w.walletBilling),
+    blocked: Boolean(w.blocked),
+    balancePaise: num(w.balancePaise),
+    owedPaise: num(w.owedPaise),
+    shortfallPaise: num(w.shortfallPaise),
+    minRechargePaise: num(w.minRechargePaise),
+    message: str(w.message),
+  };
+}
+
+// A blocked create (HTTP 402) tells us the wallet is short: show the banner without a reload.
+setWalletLowHandler((w) => {
+  store.update((d) => {
+    d.walletStatus = mapWalletGate(w as AnyRec);
+  });
+});
 
 function mapActivity(a: AnyRec): ActivityLog {
   return {
@@ -220,7 +260,12 @@ function emptyDb(account: Account, users: User[], settings: Settings): DemoDB {
 }
 
 /** Pull contractor workspace data from Django into the local DemoDB-shaped store. */
-export async function hydrateFromApi(meUser?: User, workspace?: AnyRec): Promise<DemoDB> {
+export async function hydrateFromApi(
+  meUser?: User,
+  workspace?: AnyRec,
+  /** strict: fail when a list can't be loaded, instead of showing it as empty. */
+  { strict = false }: { strict?: boolean } = {},
+): Promise<DemoDB> {
   const me = meUser
     ? { user: meUser, workspace }
     : await apiFetch<{ user: AnyRec; workspace: AnyRec }>("/api/auth/me/");
@@ -232,7 +277,20 @@ export async function hydrateFromApi(meUser?: User, workspace?: AnyRec): Promise
   const account = mapAccount(wsRaw);
   const settings = mapSettings(wsRaw);
 
-  const empty = () => [] as AnyRec[];
+  // Connection problems must not look like empty books. A refusal (403) or a fault in one feature
+  // (500) still opens the app without that list, so it can't lock anyone out.
+  const allowMissing = (e: unknown) => {
+    const unreachable = !(e instanceof ApiError) || [0, 429, 502, 503, 504].includes(e.status);
+    if (strict && unreachable) throw e;
+  };
+  const empty = (e: unknown) => {
+    allowMissing(e);
+    return [] as AnyRec[];
+  };
+  const none = (e: unknown) => {
+    allowMissing(e);
+    return null;
+  };
   const [
     sites,
     staff,
@@ -244,6 +302,7 @@ export async function hydrateFromApi(meUser?: User, workspace?: AnyRec): Promise
     notifications,
     billing,
     walletRaw,
+    walletStatusRaw,
     notesRaw,
     remindersRaw,
     driveRaw,
@@ -256,11 +315,12 @@ export async function hydrateFromApi(meUser?: User, workspace?: AnyRec): Promise
     apiFetch<AnyRec[]>("/api/v1/invoices/").catch(empty),
     apiFetch<AnyRec[]>("/api/v1/activity/").catch(empty),
     apiFetch<AnyRec[]>("/api/v1/notifications/").catch(empty),
-    apiFetch<AnyRec>("/api/v1/billing/current/").catch(() => null),
-    apiFetch<AnyRec>("/api/v1/wallet/").catch(() => null),
+    apiFetch<AnyRec>("/api/v1/billing/current/").catch(none),
+    apiFetch<AnyRec>("/api/v1/wallet/").catch(none),
+    apiFetch<AnyRec>("/api/v1/wallet/status/").catch(none),
     apiFetch<AnyRec[]>("/api/v1/notes/").catch(empty),
     apiFetch<AnyRec[]>("/api/v1/reminders/").catch(empty),
-    apiFetch<AnyRec>("/api/v1/drive/").catch(() => null),
+    apiFetch<AnyRec>("/api/v1/drive/").catch(none),
   ]);
 
   const users = [user, ...staff.map(mapUser).filter((s) => s.id !== user.id)];
@@ -276,6 +336,40 @@ export async function hydrateFromApi(meUser?: User, workspace?: AnyRec): Promise
   db.activity = activity.map(mapActivity);
   db.notifications = notifications.map(mapNotification);
   db.billingPayments = [];
+  if (walletStatusRaw) {
+    const ws = walletStatusRaw as AnyRec;
+    if (ws.status) db.walletStatus = mapWalletGate(ws.status as AnyRec);
+    if (ws.pricing) db.pricing = mapPricing(ws.pricing as AnyRec);
+    db.onlineRecharge = Boolean(ws.onlineRecharge);
+  }
+  if (billing && (billing as AnyRec).pricing) {
+    db.pricing = mapPricing((billing as AnyRec).pricing as AnyRec);
+  }
+  if (billing && (billing as AnyRec).lines) {
+    const b = billing as AnyRec;
+    const per = (b.period as AnyRec) || {};
+    db.billingCurrent = {
+      period: {
+        start: str(per.start).slice(0, 10),
+        end: str(per.end).slice(0, 10),
+        remainingDays: num(per.remainingDays),
+      },
+      activeSites: num(b.activeSites),
+      enabledStaff: num(b.enabledStaff),
+      totalUsers: num(b.totalUsers),
+      avgMB: num(b.avgMB),
+      lines: ((b.lines as AnyRec[]) || []).map((l) => ({
+        label: str(l.label),
+        detail: str(l.detail),
+        amountPaise: num(l.amountPaise),
+      })),
+      subtotalPaise: num(b.subtotalPaise),
+      taxPaise: num(b.taxPaise),
+      taxLabel: str(b.taxLabel, "GST"),
+      taxRatePct: num(b.taxRatePct, 18),
+      totalPaise: num(b.totalPaise),
+    };
+  }
   if (billing && Array.isArray((billing as AnyRec).snapshots)) {
     db.storage = ((billing as AnyRec).snapshots as AnyRec[]).map((s) => ({
       date: str(s.date).slice(0, 10),
@@ -301,6 +395,9 @@ export async function hydrateFromApi(meUser?: User, workspace?: AnyRec): Promise
         reference: str(t.reference),
         balanceAfterPaise: num(t.balanceAfterPaise),
         countsAsIncome: Boolean(t.countsAsIncome),
+        basePaise: num(t.basePaise),
+        taxPaise: num(t.taxPaise),
+        taxLabel: str(t.taxLabel) || undefined,
         at: str(t.createdAt),
       })),
     };

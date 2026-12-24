@@ -12,6 +12,7 @@ import { useEffect, type ReactNode } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { BuildUpdateGuard } from "@/components/BuildUpdateGuard";
 import { CLIENT_BUILD } from "@/lib/build-info";
+import { PwaInstallPopup } from "@/components/app/PwaInstall";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
@@ -153,6 +154,7 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       <BuildUpdateGuard />
       <Outlet />
+      <PwaInstallPopup />
       <Toaster position="top-center" richColors />
     </QueryClientProvider>
   );

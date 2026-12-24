@@ -5,51 +5,125 @@ import { uid } from "@/mock/seed";
 import { addLog, assertCan } from "./core";
 import { authService } from "./auth";
 import {
+  PRICING,
   averageMB,
   billingPeriod,
   buildInvoiceLines,
   reactivationCharge,
   storageCharge,
   taxOn,
-  PRICING,
+  usersInScope,
+  walletForecast,
+  walletGate,
+  withGst,
+  type PricingRules,
 } from "@/lib/billing";
 import { staffQueries } from "./staff";
 import { apiEnabled, apiFetch } from "@/lib/api";
+import { loadCheckout, openCheckout } from "@/lib/razorpay";
 import { refreshWorkspace } from "./sync";
+
+/** Pricing version this workspace is billed on (API) — demo mode uses the current one. */
+export const pricingOf = (d: DemoDB): PricingRules => d.pricing ?? PRICING;
 
 export const billingQueries = {
   current(d: DemoDB) {
-    const period = billingPeriod();
+    const p = pricingOf(d);
+    const period = billingPeriod(new Date(), p);
     const activeSites = d.sites.filter((s) => s.status === "active").length;
     const enabledStaff = staffQueries.enabledCount(d);
     const snaps = d.storage.filter((s) => s.date >= period.start && s.date <= period.end);
     const avg = averageMB(snaps.map((s) => s.bytes));
-    const lines = buildInvoiceLines({ activeSites, enabledStaff, avgMB: avg });
-    const subtotal = lines.reduce((a, b) => a + b.amountPaise, 0);
-    const tax = taxOn(subtotal, d.settings.taxRatePct);
+    const server = apiEnabled ? d.billingCurrent : undefined;
+    // Live workspaces: the server's active-day lines + GST are the source of truth.
+    const lines = server?.lines ?? buildInvoiceLines({ activeSites, enabledStaff, avgMB: avg }, p);
+    const subtotal = server ? server.subtotalPaise : lines.reduce((a, b) => a + b.amountPaise, 0);
+    const taxRatePct = server?.taxRatePct ?? d.settings.taxRatePct;
+    const taxLabel = server?.taxLabel ?? d.settings.taxLabel;
+    const tax = server ? server.taxPaise : taxOn(subtotal, taxRatePct);
     return {
-      period,
+      period: server ? { ...period, ...server.period } : period,
       activeSites,
       enabledStaff,
+      users: usersInScope(enabledStaff, p),
       avgMB: avg,
-      storage: storageCharge(avg),
+      storage: storageCharge(avg, p),
       snapshots: snaps,
       lines,
       subtotal,
       tax,
+      taxLabel,
+      taxRatePct,
       total: subtotal + tax,
-      freeSites: PRICING.freeSites,
+      freeSites: p.freeSites,
+      pricing: p,
     };
   },
+  /** Wallet / read-only state. Server value wins; demo mode derives it from the balance. */
+  walletGate(d: DemoDB) {
+    if (d.walletStatus) return d.walletStatus;
+    const c = billingQueries.current(d);
+    return walletGate(d.wallet?.balancePaise ?? 0, c.total, pricingOf(d));
+  },
+  /** Real remaining balance and days left at today's usage. */
+  walletForecast(d: DemoDB) {
+    const c = billingQueries.current(d);
+    return walletForecast(billingQueries.walletGate(d), c, c.pricing);
+  },
   reactivationQuote(d: DemoDB) {
-    const p = billingPeriod();
+    const p = pricingOf(d);
+    const per = billingPeriod(new Date(), p);
     const activeSites = d.sites.filter((s) => s.status === "active").length;
-    const free = activeSites < PRICING.freeSites;
-    return { ...p, amount: free ? 0 : reactivationCharge(p.remainingDays), free };
+    const free = activeSites < p.freeSites;
+    const base = free ? 0 : reactivationCharge(per.remainingDays, p);
+    const gst = withGst(base, d.settings.taxRatePct);
+    return { ...per, amount: base, tax: gst.tax, total: gst.total, free, pricing: p };
   },
 };
 
 export const billingService = {
+  /**
+   * Online recharge through Razorpay. The server creates the order and decides whether the wallet
+   * is credited; "pending" means the money was paid but Razorpay has not confirmed it yet.
+   */
+  async rechargeOnline(amountPaise: number): Promise<"paid" | "pending" | "cancelled"> {
+    const user = authService.currentUser();
+    assertCan(user, "manageStaffSites");
+    await loadCheckout();
+    const order = await apiFetch<{
+      orderId: string;
+      amountPaise: number;
+      currency: string;
+      keyId: string;
+    }>("/api/v1/wallet/recharge/", { method: "POST", json: { amountPaise } });
+    const result = await openCheckout({
+      key: order.keyId,
+      order_id: order.orderId,
+      amount: order.amountPaise,
+      currency: order.currency,
+      name: "CuboSites",
+      description: "Wallet recharge",
+      prefill: { name: user?.name, email: user?.email, contact: user?.phone },
+      theme: { color: "#1b5e37" },
+    });
+    if (!result) return "cancelled";
+    let status = "created";
+    try {
+      const res = await apiFetch<{ status: string }>("/api/v1/wallet/recharge/verify/", {
+        method: "POST",
+        json: {
+          orderId: result.razorpay_order_id,
+          paymentId: result.razorpay_payment_id,
+          signature: result.razorpay_signature,
+        },
+      });
+      status = res.status;
+    } catch {
+      // Already paid: never show this as a failed payment. The webhook will credit the wallet.
+    }
+    await refreshWorkspace().catch(() => undefined);
+    return status === "paid" ? "paid" : "pending";
+  },
   async submitManualPayment(
     invoiceId: string,
     method: BillingPayment["method"],

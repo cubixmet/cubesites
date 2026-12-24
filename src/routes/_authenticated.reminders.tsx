@@ -21,7 +21,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { EmptyState, PageHeader, Panel } from "@/components/app/common";
-import { PwaInstallBanner } from "@/components/app/PwaInstallBanner";
 import { useDb, useCurrentUser } from "@/hooks/use-data";
 import { reminderQueries, reminderService } from "@/services/notes";
 import { siteQueries } from "@/services/sites";
@@ -140,7 +139,6 @@ function RemindersPage() {
           </Button>
         }
       />
-      <PwaInstallBanner />
       <div className="mb-4 flex flex-wrap gap-2">
         <Select value={status} onValueChange={(v) => setStatus(v as typeof status)}>
           <SelectTrigger className="h-10 w-40">

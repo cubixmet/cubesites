@@ -258,15 +258,19 @@ function Dashboard() {
               <HardDrive className="size-4 text-muted-foreground" /> {bill.avgMB.toFixed(1)} MB avg
               this period
             </div>
-            <Progress value={Math.min(100, (bill.avgMB / 250) * 100)} className="mt-2 h-2" />
+            <Progress
+              value={Math.min(100, (bill.avgMB / bill.pricing.freeStorageMB) * 100)}
+              className="mt-2 h-2"
+            />
             <p className="mt-1 text-xs text-muted-foreground">
-              250 MB free · {bill.storage.blocks} billable block(s)
+              {bill.pricing.freeStorageMB} MB free · {bill.storage.blocks} billable GB
             </p>
             {can(user, "manageStaffSites") ? (
               <div className="mt-4 rounded-lg bg-surface p-3 text-sm">
                 <p className="font-semibold">Estimated this period: {formatINR(bill.total)}</p>
                 <p className="text-xs text-muted-foreground">
-                  {bill.activeSites} active sites · {bill.enabledStaff} staff enabled
+                  {bill.activeSites} active sites · {bill.users} user{bill.users === 1 ? "" : "s"}{" "}
+                  enabled
                 </p>
                 <Link
                   to="/subscription"

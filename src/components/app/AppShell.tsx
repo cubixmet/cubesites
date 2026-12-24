@@ -3,6 +3,7 @@ import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Activity,
   AlarmClock,
+  AlertTriangle,
   Bell,
   Building2,
   CreditCard,
@@ -27,12 +28,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
+import { PwaInstallButton } from "@/components/app/PwaInstall";
 import { cn } from "@/lib/utils";
 import { useDb, useCurrentUser } from "@/hooks/use-data";
 import { authService } from "@/services/auth";
-import { notificationService } from "@/services/account";
+import { billingQueries, notificationService } from "@/services/account";
 import { can } from "@/services/core";
-import { formatDateTime, ROLE_LABEL } from "@/lib/format";
+import { daysLeftText } from "@/lib/billing";
+import { formatDateTime, formatINR, ROLE_LABEL } from "@/lib/format";
 import type { PermissionKey } from "@/types";
 
 const NAV: { to: string; label: string; icon: typeof Home; perm?: PermissionKey }[] = [
@@ -169,6 +172,56 @@ function Notifications() {
   );
 }
 
+/** Friendly low-balance notice. Only creating new records is paused; everything stays readable. */
+function WalletBanner() {
+  const db = useDb();
+  const user = useCurrentUser();
+  const gate = billingQueries.walletGate(db);
+  if (!gate.walletBilling) return null;
+  const canRecharge = can(user, "manageStaffSites");
+  if (!gate.blocked) {
+    // Early warning goes only to people who can recharge; other staff can't act on it.
+    const f = canRecharge ? billingQueries.walletForecast(db) : null;
+    if (!f?.low || f.daysLeft === null) return null;
+    return (
+      <div
+        role="status"
+        className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-warning/40 bg-warning/15 px-4 py-2.5 text-sm md:px-8"
+      >
+        <AlertTriangle className="size-4 shrink-0 text-warning-foreground" />
+        <p className="min-w-0 flex-1">
+          <b>Your wallet is running low.</b> {formatINR(f.remainingPaise)} left, enough for{" "}
+          {daysLeftText(f.daysLeft)} at today’s usage. Recharge now so new entries don’t pause.
+        </p>
+        <Button asChild size="sm">
+          <Link to="/subscription">Recharge wallet</Link>
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-warning/40 bg-warning/15 px-4 py-2.5 text-sm md:px-8"
+    >
+      <AlertTriangle className="size-4 shrink-0 text-warning-foreground" />
+      <p className="min-w-0 flex-1">
+        <b>Your wallet needs a recharge.</b> You can still view everything and export reports —
+        adding new entries, payments, photos, sites and users is paused until the balance covers
+        your charges
+        {gate.shortfallPaise > 0 ? ` (short by ${formatINR(gate.shortfallPaise)})` : ""}.
+      </p>
+      {canRecharge ? (
+        <Button asChild size="sm">
+          <Link to="/subscription">Recharge wallet</Link>
+        </Button>
+      ) : (
+        <span className="text-xs text-muted-foreground">Ask the account owner to recharge.</span>
+      )}
+    </div>
+  );
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const user = useCurrentUser();
   const db = useDb();
@@ -224,10 +277,12 @@ export function AppShell({ children }: { children: ReactNode }) {
             {title}
           </p>
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            <PwaInstallButton className="mr-1 h-9" />
             <Notifications />
             <UserMenu />
           </div>
         </header>
+        <WalletBanner />
         <main className="mx-auto w-full min-w-0 max-w-6xl flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pb-6 pt-5 md:px-8 md:pb-10">
           {children}
         </main>
